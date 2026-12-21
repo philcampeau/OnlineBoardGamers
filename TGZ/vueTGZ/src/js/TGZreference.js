@@ -502,8 +502,8 @@ export const gods_VR = [
     -4, // ALA
     4, // AJAKA
     4, // AJE_SHALUGA_OLD
-    2, // NYAMI_NYAMI
     4, // IGWEKALA
+    2, // NYAMI_NYAMI
     2, // OLOKUN
     6, // ORISHA_AJE
 ]

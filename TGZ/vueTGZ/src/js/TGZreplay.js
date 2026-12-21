@@ -31,7 +31,7 @@ async function resetDataForReplay() {
 		store.players[i].god = [[rf.NO_god, 0]]
 		store.players[i].specialists.splice(0)
 		store.players[i].techs.splice(0)
-		store.players[i].maxVR = 20 + 0.1 * i
+		store.players[i].maxVR = model.startingMaxVR(i, store.players.length)
 	}
 	store.addedResources.splice(0)
 	store.addedWater.splice(0)
@@ -46,7 +46,8 @@ async function resetDataForReplay() {
 		store.gameflow.turnOrder.push(i)
 	}
 	store.gameflow.gameEnded = 0
-	store.remainingItems = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 8]
+	store.remainingItems = [3, 3, 3, 3, 3, 3, 3, 6, 4, 3, 3, 8]
+	if (store.availablegods.includes(rf.OGUN)) store.remainingItems.push(3)
 	store.depletedResources.splice(0)
 
 	store.ongoingVars.newTurnOrder.splice(0)

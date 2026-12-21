@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia"
 
 import * as rf from "./TGZreference"
 import * as model from "./TGZmodel"
+import * as map from "./TGZmap"
 import { useModelStore } from "../stores/TGZstore.js"
 import { usePersonalStore } from "../stores/TGZpersonal.js"
 
@@ -121,5 +122,112 @@ describe("Anyanwu", () => {
 
 		expect(store.context.action).toBe(rf.ACT_CHOOSE_ANYANWU_MON)
 		expect(store.context.canSelectRaiseMonument).toEqual([10, 11])
+	})
+})
+
+describe("VR stack order", () => {
+	it("puts a player who drops back to a shared VR on top of the starting stack", () => {
+		const players = [makePlayer(0), makePlayer(1), makePlayer(2)]
+		players.forEach((player, seat) => (player.maxVR = model.startingMaxVR(seat, players.length)))
+		setup(...players)
+
+		players[2].specialists.push([rf.BUILDER, 0])
+		model.adjustMaxVR(players[2])
+		players[2].specialists.splice(0)
+		model.adjustMaxVR(players[2])
+
+		expect(players[2].maxVR).toBeLessThan(players[0].maxVR)
+		expect(players[0].maxVR).toBeLessThan(players[1].maxVR)
+	})
+})
+
+describe("Tiurakh", () => {
+	it("still needs a craftsman to raise a level 1 monument", () => {
+		const player = makePlayer()
+		player.god = [[rf.TIURAKH, 0]]
+		player.monuments.push([0, 1])
+		const { store } = setup(player)
+		store.mapTiles.splice(0, store.mapTiles.length, ...new Array(18).fill(0))
+		store.coords.splice(0, store.coords.length, ...new Array(18 * 18).fill(rf.EMPTY_SQ))
+		store.coords[0] = 51
+
+		expect(model.canSelectRaiseMonument(player.monuments[0])).toBe(false)
+	})
+})
+
+describe("Agwu Nsi with a Blacksmith", () => {
+	it("never takes diamonds and still needs two different resources", () => {
+		const player = makePlayer()
+		player.god = [[rf.AGWU_NSI, 0]]
+		const { store } = setup(player)
+		store.mapTiles.splice(0, store.mapTiles.length, ...new Array(18).fill(0))
+		store.coords.splice(0, store.coords.length, ...new Array(18 * 18).fill(rf.EMPTY_SQ))
+		const blacksmith = [0, rf.BLACKSMITH_TILE, 0]
+		store.coords[2] = rf.WOOD_SQ
+		store.coords[3] = rf.WOOD_SQ
+		store.coords[4] = rf.DIAMOND_SQ
+		store.coords[38] = rf.CLAY_SQ
+
+		expect(map.getAllUndepletedResourceSquaresToHighlight(blacksmith, 3, []).sort((a, b) => a - b)).toEqual([2, 3, 38])
+		expect(map.getAllUndepletedResourceSquaresToHighlight(blacksmith, 3, [rf.WOOD_SQ])).toEqual([38])
+	})
+})
+
+describe("Blacksmith placement", () => {
+	it("accepts a tile that reaches each resource from a different square", () => {
+		const { store } = setup(makePlayer())
+		store.mapTiles.splice(0, store.mapTiles.length, ...new Array(18).fill(0))
+		store.coords.splice(0, store.coords.length, ...new Array(18 * 18).fill(rf.EMPTY_SQ))
+		// Tile at columns 6-7: wood is 3 steps from column 6 only, clay 3 steps from column 7 only
+		store.coords[3] = rf.WOOD_SQ
+		store.coords[10] = rf.CLAY_SQ
+
+		const [validSquares] = map.getAllowedIndexesToPlacePriCraftsman(rf.BLACKSMITH_TILE, 3, 0)
+		expect(validSquares).toContain(6)
+		expect(validSquares).not.toContain(5)
+	})
+})
+
+describe("Raise check", () => {
+	function setupTwoPottersAroundMonument(god) {
+		const player = makePlayer()
+		player.god = [[god, 0]]
+		player.monuments.push([0, 2])
+		player.craftsmen.push([2, rf.POTTER_TILE, 0], [36, rf.POTTER_TILE, 0])
+		player.craftsmenPrices = [1, 1, 1, 1, 1, 1, 1, 1]
+		const { store } = setup(player)
+		store.mapTiles.splice(0, store.mapTiles.length, ...new Array(18).fill(0))
+		store.coords.splice(0, store.coords.length, ...new Array(18 * 18).fill(rf.EMPTY_SQ))
+		store.coords[0] = 52
+		store.coords[2] = store.coords[3] = rf.POTTER_SQ
+		store.coords[36] = store.coords[37] = rf.POTTER_SQ
+		store.coords[20] = store.coords[21] = rf.CLAY_SQ
+		return player
+	}
+
+	it("needs two different ritual good types, not two craftsmen, for a level 2 monument", () => {
+		const player = setupTwoPottersAroundMonument(rf.NO_god)
+		expect(model.canSelectRaiseMonument(player.monuments[0])).toBe(false)
+	})
+
+	it("lets Tsui-Goab use the same type twice", () => {
+		const player = setupTwoPottersAroundMonument(rf.TSUI_GOAB)
+		expect(model.canSelectRaiseMonument(player.monuments[0])).toBe(true)
+	})
+})
+
+describe("Raise check after Yemoja", () => {
+	it("still checks craftsmen when another player just raised the monument", () => {
+		const owner = makePlayer(0)
+		owner.monuments.push([0, 3])
+		const yemoja = makePlayer(1)
+		yemoja.god = [[rf.YEMOJA, 0]]
+		const { store } = setup(owner, yemoja)
+		store.mapTiles.splice(0, store.mapTiles.length, ...new Array(18).fill(0))
+		store.coords.splice(0, store.coords.length, ...new Array(18 * 18).fill(rf.EMPTY_SQ))
+		store.coords[0] = 53
+		store.history.push([rf.HIST_RAISE_MON, 1, 0, [[0, 3]]])
+
+		expect(model.canSelectRaiseMonument(owner.monuments[0])).toBe(false)
 	})
 })
