@@ -46,10 +46,6 @@ Run on Linux with `.venv/bin/python manage.py test tests.test_momentum --keepdb`
 - Add new files as `tests/test_<topic>.py` in `/tests/`; the module path for running is `tests.<file_name>`.
 - Tests must never reach Discord. `SN_sendAdminErrorMessage` short-circuits on a test database (`test_*` or the sqlite in-memory DB), and `tests/test_admin_webhook_guard.py` enforces it. Several error paths call it deliberately (FCM's map-sync guard is one), so without that guard a suite run posts to the real admin webhook.
 
-## Known expected failure
-
-`tests/test_rnb_transaction_recovery.py::TransactionRecoveryTest::test_F_FAILING_recovery_player_gets_no_notification` is marked `@unittest.expectedFailure`: it documents the open bug in issue #64 where the notification filter in `RNB/views.py` excludes `request.user`, so the player who triggers recovery is never told it is their turn. Remove the decorator when that filter is fixed.
-
 ## TGZ frontend tests
 
 Run `npm test` from `TGZ/vueTGZ/`. The Vitest suite covers VR modifiers (including Alajire + Xango and Gu technology rebates), monument scoring, Yemoja upgrade splitting, and Anyanwu’s Level 1/2 monument restriction.

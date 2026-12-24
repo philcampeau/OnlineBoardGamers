@@ -6,7 +6,7 @@ Other docs in this folder:
 
 - [ADDING_A_NEW_GAME.md](ADDING_A_NEW_GAME.md) — step-by-step checklist for adding a whole new game.
 - [ADDING_A_GAME_MODULE.md](ADDING_A_GAME_MODULE.md) — how optional expansion modules (eg FCM) are wired in.
-- [UNIT_TESTS.md](UNIT_TESTS.md) — how to run the backend suite, its conventions, the known expected failure and the frontend test runners.
+- [UNIT_TESTS.md](UNIT_TESTS.md) — how to run the backend suite, its conventions and the frontend test runners.
 
 - [Big picture](#big-picture)
 - [Apps and URL layout](#apps-and-url-layout)
@@ -153,7 +153,7 @@ Every mutating endpoint goes through `process_game_with_mutex(request, handler, 
 
 - The handler also checks that the caller is a player in that game (or a game admin) via `Lobby.sharedFunctions.permissions.can_act_in_game`. `latestUpdate` is visible to spectators, so it is not an authorization control. Read-only actions (`load`, `refreshChat`, `getBoatMeeplesAndSkills`) stay open to spectators. DDL is still being reworked and is not covered yet.
 
-RNB adds one more layer: during multi-step "stack" moves the game holds a `transactionID`; a disconnect can be recovered by re-posting the same transaction (see `tests/test_rnb_transaction_recovery.py`).
+RNB adds one more layer: during multi-step "stack" moves the game holds a `transactionID`; a disconnect can be recovered by re-posting the same transaction (see `tests/test_rnb_transaction_recovery.py`). The ID ends with the submitter's user ID, so a player who recovers someone else's move is still notified of their own turn.
 
 ## Game lifecycle
 

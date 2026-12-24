@@ -14,7 +14,6 @@ import json
 import os
 import sys
 import time
-import unittest
 from unittest.mock import patch
 
 # Ensure Django can find the project root when running standalone
@@ -342,70 +341,43 @@ class TransactionRecoveryTest(TestCase):
         self.assertEqual(self.game.transactionID, lock_id, "Lock must remain when transactionID missing")
 
     # ------------------------------------------------------------------
-    # F (GAP): recovering player is excluded from their own notification
+    # F: whoever finishes the move is only notified if they did not submit it
     # ------------------------------------------------------------------
-    # Known bug, tracked in issue #64. Remove this decorator once the
-    # notification filter in RNB/views.py stops excluding request.user.
-    @unittest.expectedFailure
-    def test_F_FAILING_recovery_player_gets_no_notification(self):
-        """
-        BUG: when Player B triggers recovery for Player A's stuck transaction,
-        Player B becomes the new current player — but the notification filter
-        on line 765 of views.py excludes request.user from playerListToNotify.
-        Since request.user IS Player B, B never receives a 'your turn' notification.
-
-        This test asserts that sendYourTurnNotification is called with ['playerB'].
-        It FAILS because the current code passes [] instead.
-        """
-        lock_id = "playerA-stuck-lock"
-        self.game.transactionID = lock_id
+    def finish_stack_move(self, client, next_player):
+        """Finish playerA's stuck move and return the sendYourTurnNotification mock."""
+        self.game.transactionID = f"stuck-lock-{self.userA.id}"
         self.game.save()
-
-        lu = self.game.latestUpdate
-
-        # Player B triggers recovery: sends saveAndUpdateNotifictionsAfterStack
-        # with the transactionID they got from RNBdata.
-        # After stack processing, B is now the current player.
         payload = {
             "action": "saveAndUpdateNotifictionsAfterStack",
-            "latestUpdate": lu,
+            "latestUpdate": self.game.latestUpdate,
             "gameDataB64": _minimal_game_data_b64(),
             "turn": 1,
             "phase": 2,
             "status": "ACTIVE",
             "gameID": self.game.id,
-            "BKSN": "playerB",
-            "allIsCurrentPlayers": ["playerB"],   # B is the new current player
-            "allRemainingPlayersInTurnOrder": ["playerB"],
+            "BKSN": next_player,
+            "allIsCurrentPlayers": [next_player],
+            "allRemainingPlayersInTurnOrder": [next_player],
             "pendingPlayersArr": [],
             "currentPlayerNeedsToFixMove": False,
-            "transactionID": lock_id,
+            "transactionID": self.game.transactionID,
         }
-
         with patch("Lobby.presenters.GamePresenter.sendYourTurnNotification") as mock_notify:
-            resp = self.clientB.post(   # <-- request.user = playerB
-                "/RNB/processRNBturn/",
-                data=json.dumps(payload),
-                content_type="application/json",
-            )
-            self.assertEqual(resp.status_code, 200)
+            resp = client.post("/RNB/processRNBturn/", data=json.dumps(payload), content_type="application/json")
+        self.assertEqual(resp.status_code, 200)
+        self.game.refresh_from_db()
+        self.assertEqual(self.game.transactionID, "", "Lock must be cleared")
+        return mock_notify
 
-            # Lock should be cleared (this part works)
-            self.game.refresh_from_db()
-            self.assertEqual(self.game.transactionID, "", "Lock must be cleared")
+    def test_F_recovering_player_is_notified_of_their_turn(self):
+        """Player B recovers player A's move and becomes current, so B must be notified."""
+        mock_notify = self.finish_stack_move(self.clientB, "playerB")
+        mock_notify.assert_called_once()
+        self.assertEqual(mock_notify.call_args.args[1], ["playerB"])
 
-            # Player B is now current — they must receive a notification.
-            # FAILS: the filter `if p not in {request.user.username}` excludes
-            # playerB (the recovering user), so mock is called with [] and the
-            # notification is silently dropped.
-            mock_notify.assert_called_once()
-            notified = mock_notify.call_args[0][1]  # second positional arg = playerListToNotify
-            self.assertIn(
-                "playerB",
-                notified,
-                "Player B (the recovering user) must be notified it is their turn. "
-                "BUG: they are excluded because request.user == playerB.",
-            )
+    def test_F_submitter_is_not_notified_of_their_own_next_turn(self):
+        """Player A finishes their own move and is current again, so A needs no notification."""
+        self.finish_stack_move(self.clientA, "playerA").assert_not_called()
 
     # ------------------------------------------------------------------
     # G: Django-Q task is scheduled when saveStackMove sets transactionID
@@ -562,6 +534,36 @@ class TransactionRecoveryTest(TestCase):
         self.game.refresh_from_db()
         self.assertEqual(self.game.phase, 2)
         self.assertNotEqual(self.game.latestUpdate, stale_payload["latestUpdate"])
+
+    # ------------------------------------------------------------------
+    # K: saveConflictMove queues the next player's notification straight away
+    # ------------------------------------------------------------------
+    def test_K_saveConflictMove_notifies_next_player(self):
+        """The next player must hear about their turn even if the submitter disconnects now."""
+        for phase in (2, 3):  # still choosing turn order / conflict over, into production
+            with self.subTest(phase=phase):
+                self.game.refresh_from_db()
+                payload = {
+                    "action": "saveConflictMove",
+                    "latestUpdate": self.game.latestUpdate,
+                    "gameDataB64": _minimal_game_data_b64(),
+                    "turn": 1,
+                    "phase": phase,
+                    "status": "ACTIVE",
+                    "gameID": self.game.id,
+                    "BKSN": "playerA",
+                    "conflictPresetData": "",
+                    "saveRewind": False,
+                    "clientNextPlayerNames": ["playerB"],
+                    "nextSinglePlayerUsername": "playerB",
+                    "allRemainingPlayersInTurnOrder": ["playerB"],
+                }
+                with patch("Lobby.presenters.GamePresenter.sendYourTurnNotification") as mock_notify:
+                    resp = self.clientA.post("/RNB/processRNBturn/", data=json.dumps(payload), content_type="application/json")
+                self.assertEqual(resp.status_code, 200)
+                self.assertNotIn("syncError", resp.json())
+                mock_notify.assert_called_once()
+                self.assertEqual(mock_notify.call_args.args[1], ["playerB"])
 
 
 if __name__ == "__main__":

@@ -69,6 +69,22 @@ def _validateTurnOrderTransition(old_order, new_order, moved_player_name, game_i
         #)
 
 
+def _newTransactionID(request):
+    """End the lock with the submitter's id, so a recovery by someone else can be told apart."""
+    return f"{uuid.uuid4().hex}-{request.user.id}"
+
+
+def _notifyNextPlayers(request, presenter, currentGame, nextPlayers, oldVer):
+    """Notify the next player(s) now, in case the client disconnects before saveAndUpdateNotifictionsAfterStack.
+
+    The notification waits 2 minutes and checks latestUpdate, so a client that does finish cancels it.
+    """
+    loadedStartingOptions = json.loads(currentGame.startingOptions) if currentGame.startingOptions else []
+    playerListToNotify = [p for p in nextPlayers if p.strip() not in {request.user.username, "RnbBot"}]
+    if playerListToNotify and rf.SO_TRAINING_GAME not in loadedStartingOptions:
+        presenter.sendYourTurnNotification("RNB", playerListToNotify, currentGame.id, presenter.getGameName(), currentGame, oldVer)
+
+
 def index(request):
     return HttpResponse("Hello, world. You're at RNB", headers={"X-Robots-Tag": "noindex"})
 
@@ -500,7 +516,7 @@ def _processRNBturn(request):
             remaining_players = presenter.getRemainingTurnOrderNames()
 
             # Set transaction lock for client-side recovery
-            transaction_id = uuid.uuid4().hex
+            transaction_id = _newTransactionID(request)
             currentGame.transactionID = transaction_id
 
             ################ REWIND EVERY SAVE #######################
@@ -534,24 +550,8 @@ def _processRNBturn(request):
             if len(remaining_players) > 0:
                 setPlayerStackToCurrent(currentGame, remaining_players[0])
 
-            # Notify the next current player(s) NOW, in case the submitting client disconnects before
-            # completing saveAndUpdateNotifictionsAfterStack. The notification is a 2-minute validated
-            # task, so when the client DOES complete normally the second save bumps latestUpdate and
-            # this earlier task self-invalidates (no double notification). When all players have moved
-            # (empty list) there is no next player yet, so nothing is scheduled here.
-            loadedStartingOptions = json.loads(currentGame.startingOptions) if currentGame.startingOptions else []
-            nextCurrentPlayers = jsonData["allIsCurrentPlayers"]
-            if len(nextCurrentPlayers) > 0 and rf.SO_TRAINING_GAME not in loadedStartingOptions:
-                playerListToNotify = [p for p in nextCurrentPlayers if p.strip() not in {request.user.username, "RnbBot"}]
-                if len(playerListToNotify) > 0:
-                    presenter.sendYourTurnNotification(
-                        "RNB",
-                        playerListToNotify,
-                        currentGame.id,
-                        presenter.getGameName(),
-                        currentGame,
-                        oldVer,
-                    )
+            # When all players have moved there is no next player yet, so nothing is scheduled here.
+            _notifyNextPlayers(request, presenter, currentGame, jsonData["allIsCurrentPlayers"], oldVer)
 
             response_data = {
                 "latestUpdate": currentGame.latestUpdate,
@@ -740,7 +740,7 @@ def _processRNBturn(request):
         # Else if we are saving INTO a PRAYIUNG / TO phase, it is a single player single move, single next
         if savingPhase in (rfRNB.PHASE_CONFLICT_PRAYINGS + rfRNB.PHASE_CONFLICT_TURN_ORDERS):
             # Set transaction lock for client-side recovery
-            transaction_id = uuid.uuid4().hex
+            transaction_id = _newTransactionID(request)
             currentGame.transactionID = transaction_id
             # Perform most of a normal save
             # (schedule() call added after save below)
@@ -785,8 +785,6 @@ def _processRNBturn(request):
             )
             presenter.setServerCurrentPlayerNamesInTurnOrder(jsonData["allRemainingPlayersInTurnOrder"], seats=jsonData.get("allRemainingPlayerSeats"))
 
-            # NO NOTIFICATIONS - COULD BE MORE STACK TO PROCESS
-
             ################ REWIND EVERY SAVE #######################
             # Don't save rewind if all players have moved - wait for client to process phase
             if jsonData["saveRewind"]:  # and len(presenter.getRemainingTurnOrderNames()) > 0:
@@ -810,6 +808,8 @@ def _processRNBturn(request):
                 schedule_type="O",
             )
 
+            _notifyNextPlayers(request, presenter, currentGame, presenter.getArrayOfIsCurrentPlayers(), oldVer)
+
             response_data = {
                 "latestUpdate": currentGame.latestUpdate,
                 "secondsToNextKickout": presenter.getSecondsToNextKickout(),
@@ -823,7 +823,7 @@ def _processRNBturn(request):
             return JsonResponse(response_data, safe=False)
 
         # Set transaction lock for client-side recovery
-        transaction_id = uuid.uuid4().hex
+        transaction_id = _newTransactionID(request)
         currentGame.transactionID = transaction_id
 
         # Otherwise, you are saving INTO the start of a new main phase
@@ -869,8 +869,6 @@ def _processRNBturn(request):
         )
         presenter.setServerCurrentPlayerNamesInTurnOrder(jsonData["allRemainingPlayersInTurnOrder"], seats=jsonData.get("allRemainingPlayerSeats"))
 
-        # NO NOTIFICATIONS - COULD BE MORE STACK TO PROCESS
-
         ################ REWIND EVERY SAVE #######################
         # Don't save rewind if all players have moved - wait for client to process phase
         if jsonData["saveRewind"]:  # and len(presenter.getRemainingTurnOrderNames()) > 0:
@@ -891,6 +889,8 @@ def _processRNBturn(request):
             repeats=-1,  # Neg repeats for delete
             schedule_type="O",
         )
+
+        _notifyNextPlayers(request, presenter, currentGame, presenter.getArrayOfIsCurrentPlayers(), oldVer)
 
         response_data = {
             "latestUpdate": currentGame.latestUpdate,
@@ -954,8 +954,12 @@ def _processRNBturn(request):
 
         # Clear transaction lock (idempotent: if already cleared, just proceed)
         client_transaction_id = jsonData.get("transactionID", "")
+        namesNotToNotify = {request.user.username, "RnbBot"}
         if currentGame.transactionID and client_transaction_id and currentGame.transactionID == client_transaction_id:
             currentGame.transactionID = ""
+            # Recovering someone else's move cancels the recoverer's own queued notification, so they need a new one
+            if not client_transaction_id.endswith(f"-{request.user.id}"):
+                namesNotToNotify.remove(request.user.username)
 
         nameToUse = request.user.username
         if is_game_admin(request.user) or is_super_user(request.user):
@@ -1003,7 +1007,7 @@ def _processRNBturn(request):
             loadedStartingOptions = json.loads(currentGame.startingOptions) if currentGame.startingOptions else []
             allIsCurrentPlayers = jsonData["allIsCurrentPlayers"]
             if len(allIsCurrentPlayers) > 0 and jsonData["status"] != "FINISHED" and rf.SO_TRAINING_GAME not in loadedStartingOptions:
-                playerListToNotify = [p for p in allIsCurrentPlayers if p.strip() not in {request.user.username, "RnbBot"}]
+                playerListToNotify = [p for p in allIsCurrentPlayers if p.strip() not in namesNotToNotify]
                 if len(playerListToNotify) > 0:
                     if jsonData["currentPlayerNeedsToFixMove"]:
                         start_time = timezone.now() + timedelta(minutes=2)
@@ -1032,7 +1036,7 @@ def _processRNBturn(request):
             # Pending players CAN pre-move -- but DON'T notify if a premove is already set
             pendingPlayersArr = jsonData["pendingPlayersArr"]
             if len(pendingPlayersArr) > 0 and jsonData["status"] != "FINISHED" and rf.SO_TRAINING_GAME not in loadedStartingOptions:
-                pendingPlayersArrToNotify = [pName.strip() for pName in pendingPlayersArr if pName.strip() not in {request.user.username, "RnbBot"} and not presenter.playerHasPreMove(pName.strip())]
+                pendingPlayersArrToNotify = [pName.strip() for pName in pendingPlayersArr if pName.strip() not in namesNotToNotify and not presenter.playerHasPreMove(pName.strip())]
 
                 if len(pendingPlayersArrToNotify) > 0:
                     pending_key = f"{currentGame.turn}:{currentGame.phase}"

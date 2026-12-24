@@ -804,6 +804,7 @@ export async function saveConflictMove(saveRewind = true, overrideBKSN = null, o
 			personal.latestUpdate = data.latestUpdate
 			window.initData.latestUpdate = data.latestUpdate
 			personal.secondsToNextKickout = data.secondsToNextKickout
+			personal.transactionID = data.transactionID || ""
 
 			store.allStackData = data.allStackData
 			//const result = processStacks(data.allStackData)
